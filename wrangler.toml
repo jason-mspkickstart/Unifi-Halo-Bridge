@@ -1,0 +1,29 @@
+name = "unifi-halo-bridge"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Variables and secrets live in the Cloudflare dashboard
+# (Worker > Settings > Variables and Secrets). keep_vars stops
+# wrangler deploy from wiping them.
+#
+# Variables (plain text):
+#   HALO_URL            e.g. https://yourtenant.halopsa.com (no trailing slash)
+#   HALO_TENANT         only needed for some hosted tenants, otherwise leave unset
+#
+# Secrets (encrypted, or set with: npx wrangler secret put NAME):
+#   UNIFI_API_KEY       Site Manager API key (unifi.ui.com > API)
+#   HALO_CLIENT_ID      Halo API application client ID
+#   HALO_CLIENT_SECRET  Halo API application client secret
+#   ADMIN_TOKEN         Long random string used to log in to the setup screen
+keep_vars = true
+
+# Poll Site Manager every 10 minutes
+[triggers]
+crons = ["*/10 * * * *"]
+
+# database_id is part of the binding, not a variable. It isn't secret,
+# so it's fine to commit.
+[[d1_databases]]
+binding = "DB"
+database_name = "unifi-halo-bridge"
+database_id = "REPLACE_WITH_YOUR_D1_ID"

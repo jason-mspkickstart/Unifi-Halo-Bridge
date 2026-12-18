@@ -1,0 +1,129 @@
+import { assetTypeFields, haloGet, options } from "./halo";
+import { getMappings, getSettings, getState, log, saveSettings, upsertMapping } from "./db";
+import { poll } from "./poll";
+import type { Env, Settings } from "./types";
+import { PAGE } from "./ui";
+import { listConsoles } from "./unifi";
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+
+function authorised(req: Request, env: Env): boolean {
+  const header = req.headers.get("Authorization") ?? "";
+  const given = header.replace(/^Bearer\s+/i, "");
+  if (!env.ADMIN_TOKEN || given.length !== env.ADMIN_TOKEN.length) return false;
+  // constant-time-ish compare
+  let diff = 0;
+  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ env.ADMIN_TOKEN.charCodeAt(i);
+  return diff === 0;
+}
+
+/** Simple name similarity for "suggest matches" */
+function similarity(a: string, b: string): number {
+  const norm = (s: string) => s.toLowerCase().replace(/udm(-?pro|-?se)?|dream-?machine|unifi|ltd|limited|the|[^a-z0-9]/g, " ").split(/\s+/).filter((w) => w.length > 1);
+  const wa = new Set(norm(a));
+  const wb = new Set(norm(b));
+  if (!wa.size || !wb.size) return 0;
+  let hit = 0;
+  for (const w of wa) if (wb.has(w)) hit++;
+  return hit / Math.min(wa.size, wb.size);
+}
+
+async function api(req: Request, env: Env, path: string): Promise<Response> {
+  if (!authorised(req, env)) return json({ error: "Not authorised" }, 401);
+  const method = req.method;
+
+  if (path === "/api/settings" && method === "GET") return json(await getSettings(env));
+  if (path === "/api/settings" && method === "POST") {
+    const s = (await req.json()) as Settings;
+    await saveSettings(env, s);
+    await log(env, "info", "Settings saved");
+    return json({ ok: true });
+  }
+
+  if (path === "/api/options") {
+    const s = await getSettings(env);
+    const [opts, fields] = await Promise.all([options(env), assetTypeFields(env, s.assetTypeId).catch(() => [])]);
+    return json({ ...opts, assetFields: fields });
+  }
+
+  if (path === "/api/mappings" && method === "GET") {
+    const [consoles, maps] = await Promise.all([listConsoles(env), getMappings(env)]);
+    return json(consoles.map((c) => ({ ...c, mapping: maps.get(c.hostId) ?? null })));
+  }
+  if (path === "/api/mappings" && method === "POST") {
+    const rows = (await req.json()) as { hostId: string; clientId: number | null; siteId: number | null }[];
+    const maps = await getMappings(env);
+    for (const r of rows) {
+      const m = maps.get(r.hostId) ?? { host_id: r.hostId, host_name: null, serial: null, model: null, client_id: null, site_id: null, asset_id: null };
+      const changed = m.client_id !== r.clientId || m.site_id !== r.siteId;
+      m.client_id = r.clientId;
+      m.site_id = r.siteId;
+      if (changed) m.asset_id = null; // re-link on next poll
+      await upsertMapping(env, m);
+    }
+    await log(env, "info", `Mappings saved (${rows.length})`);
+    return json({ ok: true });
+  }
+
+  if (path === "/api/suggest") {
+    const [consoles, clients] = await Promise.all([listConsoles(env), haloGet(env, "/Client?count=1000")]);
+    const list: any[] = clients?.clients ?? [];
+    return json(consoles.map((c) => {
+      let best: any = null;
+      let score = 0;
+      for (const cl of list) {
+        const sc = similarity(c.name, cl.name);
+        if (sc > score) { score = sc; best = cl; }
+      }
+      return { hostId: c.hostId, clientId: score >= 0.5 ? best.id : null, score };
+    }));
+  }
+
+  if (path === "/api/test") {
+    const result: Record<string, string> = {};
+    try { result.unifi = `OK, ${(await listConsoles(env)).length} console(s) found`; } catch (e: any) { result.unifi = `Failed: ${e.message}`; }
+    try { await haloGet(env, "/TicketType?count=1"); result.halo = "OK"; } catch (e: any) { result.halo = `Failed: ${e.message}`; }
+    return json(result);
+  }
+
+  if (path === "/api/run" && method === "POST") {
+    try {
+      const r = await poll(env);
+      return json({ ok: true, ...r });
+    } catch (e: any) {
+      await log(env, "error", "Manual poll failed", e.message);
+      return json({ ok: false, error: e.message }, 500);
+    }
+  }
+
+  if (path === "/api/log") {
+    const { results: logs } = await env.DB.prepare("SELECT * FROM log ORDER BY id DESC LIMIT 100").all();
+    const { results: alerts } = await env.DB.prepare("SELECT * FROM alerts ORDER BY opened_at DESC LIMIT 50").all();
+    return json({ lastPoll: await getState(env, "_lastPoll"), logs, alerts });
+  }
+
+  return json({ error: "Not found" }, 404);
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await api(req, env, url.pathname);
+      } catch (e: any) {
+        return json({ error: e.message }, 500);
+      }
+    }
+    return new Response(PAGE, {
+      headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'self' 'unsafe-inline'" },
+    });
+  },
+
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(
+      poll(env).catch((e) => log(env, "error", "Scheduled poll failed", e.message)),
+    );
+  },
+};
