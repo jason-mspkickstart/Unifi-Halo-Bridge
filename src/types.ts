@@ -5,7 +5,8 @@ export interface Env {
   UNIFI_API_KEY: string;
   HALO_CLIENT_ID: string;
   HALO_CLIENT_SECRET: string;
-  ADMIN_TOKEN: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
 }
 
 export interface RuleConfig {

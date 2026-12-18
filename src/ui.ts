@@ -33,19 +33,11 @@ export const PAGE = /* html */ `<!doctype html>
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:0 16px; }
   .mono { font-family:ui-monospace,Menlo,monospace; font-size:12px; color:var(--muted); }
   #toast { position:fixed; bottom:20px; right:20px; background:#111827; color:#fff; padding:10px 16px; border-radius:8px; display:none; }
-  #login { max-width:380px; margin:80px auto; }
 </style>
 </head>
 <body>
-<div id="login" class="card" style="display:none">
-  <h2>UniFi to Halo bridge</h2>
-  <p class="help">Enter the admin token you set with <span class="mono">wrangler secret put ADMIN_TOKEN</span>.</p>
-  <input id="token" type="password" placeholder="Admin token">
-  <div class="row"><button class="btn" onclick="login()">Log in</button></div>
-</div>
-
-<div id="app" style="display:none">
-<header><h1>UniFi to Halo bridge</h1><span class="status" id="lastPoll"></span></header>
+<div id="app">
+<header><h1>UniFi to Halo bridge</h1><span class="status"><span id="lastPoll"></span> <span id="me"></span></span></header>
 <nav>
   <button data-tab="connections" class="on">Connections</button>
   <button data-tab="ticketing">Ticketing and assets</button>
@@ -142,27 +134,19 @@ var RULES = [
   ["criticalNotifications", "Critical notifications in UniFi"]
 ];
 var S = null, O = null, CONSOLES = [];
-var TOKEN = null;
-try { TOKEN = sessionStorage.getItem("bridgeToken"); } catch (e) {}
 
 function toast(msg) { var t = document.getElementById("toast"); t.textContent = msg; t.style.display = "block"; setTimeout(function () { t.style.display = "none"; }, 3000); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
 
 function api(path, body) {
-  var opts = { headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" } };
+  var opts = { headers: { "Content-Type": "application/json" }, credentials: "same-origin" };
   if (body !== undefined) { opts.method = "POST"; opts.body = JSON.stringify(body); }
   return fetch(path, opts).then(function (r) {
-    if (r.status === 401) { showLogin(); throw new Error("Not authorised"); }
+    if (r.status === 403) { location.reload(); throw new Error("Your Access session has expired"); }
     return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; });
   });
 }
 
-function showLogin() { document.getElementById("app").style.display = "none"; document.getElementById("login").style.display = "block"; }
-function login() {
-  TOKEN = document.getElementById("token").value;
-  try { sessionStorage.setItem("bridgeToken", TOKEN); } catch (e) {}
-  start();
-}
 
 function opt(list, selected, blank) {
   var h = blank ? '<option value="">' + esc(blank) + "</option>" : "";
@@ -290,13 +274,11 @@ document.querySelectorAll("nav button").forEach(function (b) {
 });
 
 function start() {
-  if (!TOKEN) return showLogin();
+  api("/api/me").then(function (m) { document.getElementById("me").textContent = "| " + m.email; }).catch(function () {});
   Promise.all([api("/api/settings"), api("/api/options")]).then(function (r) {
     S = r[0]; O = r[1];
-    document.getElementById("login").style.display = "none";
-    document.getElementById("app").style.display = "block";
     renderSettings(); loadMappings(); loadActivity();
-  }).catch(function (e) { if (e.message !== "Not authorised") toast(e.message); });
+  }).catch(function (e) { toast(e.message); });
 }
 start();
 </script>

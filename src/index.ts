@@ -3,20 +3,11 @@ import { ensureSchema, getMappings, getSettings, getState, log, saveSettings, up
 import { poll } from "./poll";
 import type { Env, Settings } from "./types";
 import { PAGE } from "./ui";
+import { accessConfigured, accessEmail } from "./access";
 import { listConsoles } from "./unifi";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
-
-function authorised(req: Request, env: Env): boolean {
-  const header = req.headers.get("Authorization") ?? "";
-  const given = header.replace(/^Bearer\s+/i, "");
-  if (!env.ADMIN_TOKEN || given.length !== env.ADMIN_TOKEN.length) return false;
-  // constant-time-ish compare
-  let diff = 0;
-  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ env.ADMIN_TOKEN.charCodeAt(i);
-  return diff === 0;
-}
 
 /** Simple name similarity for "suggest matches" */
 function similarity(a: string, b: string): number {
@@ -29,15 +20,14 @@ function similarity(a: string, b: string): number {
   return hit / Math.min(wa.size, wb.size);
 }
 
-async function api(req: Request, env: Env, path: string): Promise<Response> {
-  if (!authorised(req, env)) return json({ error: "Not authorised" }, 401);
+async function api(req: Request, env: Env, path: string, user: string): Promise<Response> {
   const method = req.method;
 
   if (path === "/api/settings" && method === "GET") return json(await getSettings(env));
   if (path === "/api/settings" && method === "POST") {
     const s = (await req.json()) as Settings;
     await saveSettings(env, s);
-    await log(env, "info", "Settings saved");
+    await log(env, "info", `Settings saved by ${user}`);
     return json({ ok: true });
   }
 
@@ -62,7 +52,7 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
       if (changed) m.asset_id = null; // re-link on next poll
       await upsertMapping(env, m);
     }
-    await log(env, "info", `Mappings saved (${rows.length})`);
+    await log(env, "info", `Mappings saved by ${user} (${rows.length})`);
     return json({ ok: true });
   }
 
@@ -103,6 +93,8 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
     return json({ ok: true });
   }
 
+  if (path === "/api/me") return json({ email: user });
+
   if (path === "/api/log") {
     const { results: logs } = await env.DB.prepare("SELECT * FROM log ORDER BY id DESC LIMIT 100").all();
     const { results: alerts } = await env.DB.prepare("SELECT * FROM alerts ORDER BY opened_at DESC LIMIT 50").all();
@@ -112,7 +104,7 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
   return json({ error: "Not found" }, 404);
 }
 
-const REQUIRED = ["UNIFI_API_KEY", "HALO_URL", "HALO_CLIENT_ID", "HALO_CLIENT_SECRET", "ADMIN_TOKEN"] as const;
+const REQUIRED = ["UNIFI_API_KEY", "HALO_URL", "HALO_CLIENT_ID", "HALO_CLIENT_SECRET"] as const;
 
 /** Names of required settings the Worker can't see. Never returns values. */
 function missing(env: Env): string[] {
@@ -138,12 +130,23 @@ export default {
       const m = missing(env);
       return new Response(m.length ? `not configured: missing ${m.join(", ")}` : "ok", { status: m.length ? 503 : 200 });
     }
+
+    // Everything except /health is the setup screen, which only works behind Cloudflare Access
+    if (!accessConfigured(env)) {
+      return new Response(
+        "The setup screen is switched off. Put this Worker behind Cloudflare Access, then add ACCESS_TEAM_DOMAIN and ACCESS_AUD to the Worker settings. See the README.",
+        { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } },
+      );
+    }
+    const user = await accessEmail(req, env);
+    if (!user) return new Response("Not signed in through Cloudflare Access.", { status: 403 });
+
     if (url.pathname.startsWith("/api/")) {
       const err = bindingError(env);
       if (err) return err;
       try {
         await ensureSchema(env);
-        return await api(req, env, url.pathname);
+        return await api(req, env, url.pathname, user);
       } catch (e: any) {
         return json({ error: e.message }, 500);
       }

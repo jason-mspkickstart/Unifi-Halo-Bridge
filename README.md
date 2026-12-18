@@ -88,23 +88,7 @@ Prefer to do it by hand? Fork this repository, then in the Cloudflare dashboard 
 | Build command | *leave empty* |
 | Deploy command | `npx wrangler deploy` |
 
-### 2. Generate an admin token
-
-This is the password for the setup screen.
-
-PowerShell:
-
-```powershell
--join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
-```
-
-macOS or Linux:
-
-```bash
-openssl rand -hex 32
-```
-
-### 3. Add your secrets
+### 2. Add your secrets
 
 Cloudflare dashboard → your Worker → **Settings** → **Variables and Secrets**. Add each
 as type **Secret**, not Text:
@@ -115,17 +99,45 @@ as type **Secret**, not Text:
 | `HALO_URL` | Your Halo address, e.g. `https://yourtenant.halopsa.com`, no trailing slash |
 | `HALO_CLIENT_ID` | From the Halo API application |
 | `HALO_CLIENT_SECRET` | From the Halo API application |
-| `ADMIN_TOKEN` | The token from step 2 |
 | `HALO_TENANT` | *Optional.* Only for hosted tenants that need it |
 
 **Check the names carefully.** They must match exactly. If one is missing, the setup
 screen and `/health` tell you which, rather than failing in a confusing way.
 
-### 4. Check it's running
+### 3. Use a custom domain
 
-`https://unifi-halo-bridge.<your-subdomain>.workers.dev/health` should return `ok`.
+**Settings** → **Domains & Routes** → **Add** → **Custom domain**, for example
+`unifi-halo.yourdomain.com`. Cloudflare Access needs one.
 
-Open the Worker's address in a browser and log in with your admin token.
+Check `https://unifi-halo.yourdomain.com/health` returns `ok`.
+
+### 4. Put the setup screen behind Cloudflare Access
+
+The setup screen is **off until it's behind Cloudflare Access**, and the Worker checks
+the Access login itself, so it can't be reached any other way. Polling runs either way.
+
+1. Cloudflare dashboard → **Zero Trust**. If it's your first time, pick a team name and
+   the Free plan
+2. **Integrations** → **Identity providers**: make sure **One-time PIN** is listed (if
+   not, **Add new identity provider** → **One-time PIN**). Microsoft Entra ID or Google
+   work too if you'd rather use SSO
+3. **Access** → **Applications** → **Add an application** → **Self-hosted**
+   - Application domain: your Worker's custom domain, no path
+   - Add a policy: Action **Allow**, Include **Emails**, your email address
+4. Save, then open the application again and copy the **Application Audience (AUD) Tag**
+   from its overview
+5. Back in the Worker's **Settings** → **Variables and Secrets**, add two more Secrets:
+
+| Name | Value |
+| --- | --- |
+| `ACCESS_TEAM_DOMAIN` | Your team domain, e.g. `yourteam.cloudflareaccess.com` (shown under **Settings** in Zero Trust) |
+| `ACCESS_AUD` | The AUD tag from step 4 |
+
+6. Visit your custom domain, sign in through Access, and you're in
+
+Worth turning off the Worker's `workers.dev` URL too (**Settings** → **Domains &
+Routes**), so the custom domain is the only way in. `/health` stays open so you can
+monitor it, and returns nothing sensitive.
 
 ---
 
@@ -189,7 +201,8 @@ All set in the dashboard as type **Secret**.
 | `HALO_URL` | Yes | Your Halo base URL |
 | `HALO_CLIENT_ID` | Yes | Halo API application client ID |
 | `HALO_CLIENT_SECRET` | Yes | Halo API application client secret |
-| `ADMIN_TOKEN` | Yes | Password for the setup screen |
+| `ACCESS_TEAM_DOMAIN` | For the setup screen | Your Cloudflare Zero Trust team domain |
+| `ACCESS_AUD` | For the setup screen | The Access application's AUD tag |
 | `HALO_TENANT` | No | Halo tenant name, only if your instance needs it |
 
 Everything else (ticket type, asset type, mappings, rules, thresholds) is set in the
@@ -239,6 +252,12 @@ defensively.
 
 **`/health` says not configured.** A secret is missing or misnamed. It lists which names
 it can't see.
+
+**"The setup screen is switched off."** `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` isn't set.
+
+**"Not signed in through Cloudflare Access."** You reached the Worker without going
+through Access, usually on the `workers.dev` URL, or the AUD tag doesn't match the Access
+application. Use the custom domain and recheck the tag.
 
 **401 from UniFi.** The key is wrong, or was generated on a console rather than at
 unifi.ui.com. Test it directly:
