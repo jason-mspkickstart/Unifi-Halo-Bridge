@@ -2,6 +2,64 @@ import { DEFAULT_SETTINGS, type Env, type Settings } from "./types";
 
 const now = () => new Date().toISOString();
 
+// Tables are created on first use, so no one has to run schema.sql by hand.
+// Kept in step with schema.sql, which is there for reference.
+const SCHEMA = `-- Settings chosen in the setup screen (JSON values)
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- One row per UniFi console, mapped to a Halo client/site/asset
+CREATE TABLE IF NOT EXISTS mappings (
+  host_id TEXT PRIMARY KEY,
+  host_name TEXT,
+  serial TEXT,
+  model TEXT,
+  client_id INTEGER,
+  site_id INTEGER,
+  asset_id INTEGER,
+  updated_at TEXT
+);
+
+-- Last known state per console/device/site, used to detect changes
+CREATE TABLE IF NOT EXISTS state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- Alerts with their Halo ticket, used for dedupe and auto-resolve
+CREATE TABLE IF NOT EXISTS alerts (
+  alert_key TEXT PRIMARY KEY,
+  rule TEXT NOT NULL,
+  host_id TEXT,
+  title TEXT,
+  ticket_id INTEGER,
+  status TEXT NOT NULL,            -- open | resolved
+  opened_at TEXT NOT NULL,
+  resolved_at TEXT,
+  last_seen TEXT
+);
+
+CREATE TABLE IF NOT EXISTS log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  level TEXT NOT NULL,             -- info | warn | error
+  message TEXT NOT NULL,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS log_ts ON log (ts);
+`;
+
+let schemaReady = false;
+export async function ensureSchema(env: Env) {
+  if (schemaReady) return;
+  const statements = SCHEMA.split(";").map((x) => x.replace(/--.*$/gm, "").trim()).filter(Boolean);
+  await env.DB.batch(statements.map((sql) => env.DB.prepare(sql)));
+  schemaReady = true;
+}
+
 export async function getSettings(env: Env): Promise<Settings> {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'settings'").first<{ value: string }>();
   if (!row) return structuredClone(DEFAULT_SETTINGS);

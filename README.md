@@ -1,87 +1,291 @@
-# UniFi to Halo bridge
+# unifi-halo-bridge
 
-Polls UniFi Site Manager every 10 minutes and raises HaloPSA tickets when something goes wrong, then adds a note and resolves them when it recovers. Runs on a Cloudflare Worker with D1, well within the free tier.
+Turn [UniFi Site Manager](https://unifi.ui.com) alerts into [HaloPSA](https://halopsa.com)
+tickets, running on Cloudflare Workers. When a UDM drops, an AP goes offline or a site
+fails over to its backup line, a ticket lands in Halo against the right client, site and
+asset. When it recovers, the ticket gets a note and resolves itself.
 
-## What it alerts on
+**UniFi has no way to tell you a console is down.** Alarm Manager runs on the console
+itself, so it goes quiet at exactly the moment you need it. Site Manager knows a console
+is offline, but it won't alert anyone. This polls Site Manager from the outside and does
+the alerting for you.
 
-| Alert | How it's detected | Default |
-|---|---|---|
-| Console (UDM) offline | Site Manager reports the console offline for 5+ minutes | On |
-| Device offline | AP or switch offline for 2 polls in a row (skipped if its console is offline) | On |
-| WAN failover | Site's ISP changes from the one we first saw | On |
-| WAN degraded | 30 minute average availability, latency or packet loss over threshold | On |
-| Console rebooted | Console uptime goes backwards (one-off ticket, not auto-resolved) | On |
-| Critical notifications | Site has critical notifications in UniFi | Off |
+> UDM at the pub has been offline for 20 minutes
+> Office AP has dropped off and not come back
+> Site has failed over from fibre to 4G
+> Broadband availability below 98% for the last half hour
 
-Everything is deduplicated: one ticket per problem, no matter how many polls it stays broken for.
+Built for MSPs running UniFi across client sites. No local install, no agent, no VPN. It
+runs in your own Cloudflare account, configured from a setup screen that works like a
+built-in Halo integration.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jason-mspkickstart/unifi-halo-bridge)
+
+One click clones this repo to your GitHub and deploys it to your own Cloudflare account,
+database included. Your keys stay in your Worker, never anyone else's. Free on
+Cloudflare's free plan.
+
+---
+
+## Contents
+
+- [Before you start](#before-you-start)
+- [Setup](#setup)
+- [The setup screen](#the-setup-screen)
+- [Alerts](#alerts)
+- [Configuration reference](#configuration-reference)
+- [How it works](#how-it-works)
+- [Troubleshooting](#troubleshooting)
+
+---
+
+## Before you start
+
+You need:
+
+1. **A UniFi account with consoles adopted into it**, visible at
+   [unifi.ui.com](https://unifi.ui.com).
+2. **A Site Manager API key.** At [unifi.ui.com](https://unifi.ui.com), open your account
+   settings, go to **API** and create a key. It is read-only.
+3. **A HaloPSA instance** where you can create an API application.
+4. **A Cloudflare account.** The free plan is fine.
+
+**The UniFi key must come from unifi.ui.com**, not from an individual console's settings.
+A console-local key only works against that console and will be rejected by
+`api.ui.com`. This is the most common setup mistake.
+
+You do **not** need Node.js or any local tooling. Everything below is done in a browser.
+
+### Creating the Halo API application
+
+In Halo, go to **Configuration** → **Integrations** → **HaloPSA API** →
+**View Applications** → **New**.
+
+| Setting | Value |
+| --- | --- |
+| Application name | `UniFi Bridge` |
+| Authentication method | **Client ID and Secret (Services)** |
+| Login type | **Agent**, ideally a dedicated API agent so tickets show who raised them |
+| Permissions | `read:tickets`, `edit:tickets`, `read:assets`, `edit:assets`, `read:customers` |
+
+Save it and copy the **Client ID** and **Client Secret**. The secret is only shown once.
+
+---
 
 ## Setup
 
-### 1. Halo API application
+### 1. Deploy to Cloudflare
 
-In Halo go to **Configuration > Integrations > HaloPSA API > View Applications > New**.
+Click **Deploy to Cloudflare** above. It forks the repo, creates the D1 database and
+deploys the Worker.
 
-- Authentication method: **Client ID and Secret (Services)**
-- Login type: **Agent**, pick an agent such as "API - UniFi Bridge"
-- Permissions: `read:tickets`, `edit:tickets`, `read:assets`, `edit:assets`, `read:customers`
+Prefer to do it by hand? Fork this repository, then in the Cloudflare dashboard go to
+**Compute (Workers)** → **Create** → **Import a repository**, choose your fork and set:
 
-Note the Client ID and Client Secret.
+| Setting | Value |
+| --- | --- |
+| Branch | `main` |
+| Build command | *leave empty* |
+| Deploy command | `npx wrangler deploy` |
 
-### 2. Site Manager API key
+### 2. Generate an admin token
 
-Go to [unifi.ui.com](https://unifi.ui.com) > **API** > **Create API Key**. It's read-only.
+This is the password for the setup screen.
 
-### 3. Deploy
+PowerShell:
+
+```powershell
+-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
+```
+
+macOS or Linux:
+
+```bash
+openssl rand -hex 32
+```
+
+### 3. Add your secrets
+
+Cloudflare dashboard → your Worker → **Settings** → **Variables and Secrets**. Add each
+as type **Secret**, not Text:
+
+| Name | Value |
+| --- | --- |
+| `UNIFI_API_KEY` | Your Site Manager API key |
+| `HALO_URL` | Your Halo address, e.g. `https://yourtenant.halopsa.com`, no trailing slash |
+| `HALO_CLIENT_ID` | From the Halo API application |
+| `HALO_CLIENT_SECRET` | From the Halo API application |
+| `ADMIN_TOKEN` | The token from step 2 |
+| `HALO_TENANT` | *Optional.* Only for hosted tenants that need it |
+
+**Check the names carefully.** They must match exactly. If one is missing, the setup
+screen and `/health` tell you which, rather than failing in a confusing way.
+
+### 4. Check it's running
+
+`https://unifi-halo-bridge.<your-subdomain>.workers.dev/health` should return `ok`.
+
+Open the Worker's address in a browser and log in with your admin token.
+
+---
+
+## The setup screen
+
+Everything Halo-specific is picked from dropdowns pulled live from your instance. Nothing
+is hard-coded, and **polling stays paused until the essentials are chosen**.
+
+| Tab | What you set |
+| --- | --- |
+| **Connections** | Test both APIs, run a poll on demand, and reset WAN baselines |
+| **Ticketing and assets** | Ticket type, recovery status, asset type, the asset field holding the serial number, an optional model field, and where unmapped consoles go |
+| **Site mapping** | Each UniFi console against a Halo client and site. **Suggest matches** fuzzy-matches console names to client names |
+| **Alert rules** | Each alert on or off, its ticket priority, and thresholds |
+| **Activity** | Alerts raised, their tickets, and a 30 day log |
+
+Agent and team routing come from the ticket type, so set those up in Halo as normal.
+
+A typical first run:
+
+1. **Connections** → **Test connections**
+2. **Ticketing and assets** → pick an `Alert` ticket type, a `Router` asset type, and its
+   serial number field
+3. **Site mapping** → **Suggest matches**, check them, save
+4. **Connections** → **Run a poll now**, then check **Activity**
+
+On the next poll each mapped console is matched to a Halo asset by serial number, and
+created if there isn't one. Alerts are linked to that asset.
+
+---
+
+## Alerts
+
+| Alert | How it's detected | Default |
+| --- | --- | --- |
+| Console offline | Site Manager reports the console offline for 5 minutes or more | On |
+| Device offline | An AP or switch is offline for 2 polls in a row | On |
+| WAN failover | The site's ISP changes from the one first seen | On |
+| WAN degraded | Availability, latency or packet loss over threshold, averaged over 30 minutes | On |
+| Console rebooted | Console uptime goes backwards. One-off ticket, not auto-resolved | On |
+| Critical notifications | The site has critical notifications in UniFi | Off |
+
+**One ticket per problem.** However many polls something stays broken for, it only raises
+one ticket.
+
+**Recovery closes the loop.** When an alert clears, the ticket gets a private note and,
+if you've left auto-resolve on, moves to your chosen status.
+
+**No ticket storms.** If a console is offline, alerts for the devices behind it are held
+back. The console ticket covers it.
+
+---
+
+## Configuration reference
+
+All set in the dashboard as type **Secret**.
+
+| Name | Required | Purpose |
+| --- | --- | --- |
+| `UNIFI_API_KEY` | Yes | Site Manager API key |
+| `HALO_URL` | Yes | Your Halo base URL |
+| `HALO_CLIENT_ID` | Yes | Halo API application client ID |
+| `HALO_CLIENT_SECRET` | Yes | Halo API application client secret |
+| `ADMIN_TOKEN` | Yes | Password for the setup screen |
+| `HALO_TENANT` | No | Halo tenant name, only if your instance needs it |
+
+Everything else (ticket type, asset type, mappings, rules, thresholds) is set in the
+setup screen and stored in D1.
+
+**Why Secrets and not Text?** Plain-text variables can be wiped by a deploy, and keeping
+your Halo address out of `wrangler.toml` keeps it out of a public repository.
+
+### Changing the polling interval
+
+It polls every 10 minutes. To change it, edit `crons` in `wrangler.toml`. Every 10
+minutes uses a tiny fraction of the Workers and D1 free tier, even across hundreds of
+consoles.
+
+---
+
+## How it works
+
+Every 10 minutes the Worker reads hosts, sites, devices and ISP metrics from the
+**Site Manager API**, compares them with what it saw last time, and works out which alerts
+are true right now. New ones become Halo tickets; ones that have cleared get a note and
+resolve.
+
+**Site Manager does the debouncing.** It already waits before marking a console offline,
+so the bridge alerts on the first poll that sees it, once it has been down for your
+threshold. With 10 minute polling, that means a ticket within about 15 minutes of a UDM
+going down.
+
+**State lives in D1.** Open alerts, their ticket numbers, device offline counters, each
+site's normal ISP and the last known uptime are stored between polls. That's what makes
+dedupe, recovery and failover detection work. Tables are created automatically on first
+run.
+
+**Identity is by serial number.** Consoles are matched to Halo assets on serial, so
+renaming a console in UniFi or an asset in Halo doesn't break anything.
+
+**Failures are partial, not fatal.** If ticket creation fails, the alert isn't recorded,
+so it is retried on the next poll. ISP metrics come from an early access endpoint; if it
+is unavailable, the poll carries on without the WAN degraded check.
+
+**Site Manager's response shapes vary by UniFi OS version**, so every field is read
+defensively.
+
+---
+
+## Troubleshooting
+
+**`/health` says not configured.** A secret is missing or misnamed. It lists which names
+it can't see.
+
+**401 from UniFi.** The key is wrong, or was generated on a console rather than at
+unifi.ui.com. Test it directly:
+
+```bash
+curl.exe -s -H "X-API-KEY: YOUR_KEY" https://api.ui.com/v1/hosts
+```
+
+**Halo auth fails.** Check `HALO_URL` has no trailing slash and no `/api` on the end, and
+that the API application has the permissions listed above. Some hosted tenants also need
+`HALO_TENANT`.
+
+**Polls are skipped.** Setup isn't finished. The amber banner in the setup screen says
+what's missing.
+
+**Assets show as Pending.** The console needs a client and site mapped, and the asset
+type and serial field chosen. Assets are linked on the next poll.
+
+**No serial on a console.** Some UniFi OS versions report it in a different place. The
+bridge falls back to the MAC address, which still matches reliably as long as you use it
+consistently.
+
+**A WAN failover ticket opened when nothing failed.** The bridge records each site's ISP
+the first time it sees it. If a site was on its backup line at that moment, the baseline
+is wrong. Once the site is back on its normal line, hit **Connections** →
+**Reset WAN baselines** and the ticket resolves on the next poll.
+
+---
+
+## Development
 
 ```bash
 npm install
-npx wrangler d1 create unifi-halo-bridge        # paste the database_id into wrangler.toml
-npx wrangler d1 execute unifi-halo-bridge --remote --file=schema.sql
+npm run typecheck
+npm run dev     # needs a .dev.vars file, gitignored
+npm run tail    # live logs from the deployed worker
 ```
 
-Then deploy:
+## Licence
 
-```bash
-npx wrangler deploy
-```
+Free and MIT licensed. Provided as-is, with no warranty of any kind and no liability
+accepted, as set out in [LICENSE](LICENSE).
 
-In the Cloudflare dashboard, open the Worker > **Settings > Variables and Secrets** and add:
+You deploy and run this in your own Cloudflare account, so your API keys, your usage and
+anything it creates in your Halo instance remain your responsibility. It raises tickets
+and creates assets in a live PSA: test it with a sensible unmapped client before
+pointing it at your whole estate.
 
-| Name | Type | Value |
-|---|---|---|
-| `HALO_URL` | Text | e.g. `https://yourtenant.halopsa.com` (no trailing slash) |
-| `HALO_TENANT` | Text | Only if your tenant needs it |
-| `UNIFI_API_KEY` | Secret | Site Manager API key |
-| `HALO_CLIENT_ID` | Secret | Halo API application client ID |
-| `HALO_CLIENT_SECRET` | Secret | Halo API application client secret |
-| `ADMIN_TOKEN` | Secret | Any long random string, used to log in |
-
-`keep_vars = true` in `wrangler.toml` means future deploys won't wipe these.
-
-### 4. Configure
-
-Open the Worker URL and log in with your admin token.
-
-1. **Connections:** test both sides
-2. **Ticketing and assets:** choose the ticket type, asset type, serial number field and where unmapped consoles go
-3. **Site mapping:** hit **Suggest matches**, check them, pick the Halo site, save
-4. **Alert rules:** turn rules on or off and set priorities and thresholds
-5. Back on **Connections**, hit **Run a poll now** and check **Activity**
-
-Nothing tenant-specific is hard-coded: ticket type, asset type and fields are all picked from dropdowns, and polling stays paused until they are set. Assets are matched on serial number and created automatically if missing (you can turn that off).
-
-## Notes
-
-- The setup screen is protected by the admin token. For extra safety, put the Worker behind Cloudflare Access.
-- The ISP metrics endpoint is early access at Ubiquiti. If it's unavailable, the poll carries on without the WAN degraded check.
-- Site Manager's response shapes vary by UniFi OS version, so all fields are read defensively.
-- Logs are kept for 30 days.
-
-## Files
-
-- `src/unifi.ts` Site Manager client
-- `src/halo.ts` Halo client (tickets, notes, assets, dropdown options)
-- `src/rules.ts` alert rules (pure function, easy to test)
-- `src/poll.ts` poll loop, ticket creation and auto-resolve
-- `src/ui.ts` setup screen
-- `schema.sql` D1 tables
+Maintained in spare time, so issues and pull requests are very welcome but may not get a
+fast response.

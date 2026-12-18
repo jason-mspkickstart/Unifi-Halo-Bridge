@@ -1,5 +1,5 @@
 import { assetTypeFields, haloGet, options } from "./halo";
-import { getMappings, getSettings, getState, log, saveSettings, upsertMapping } from "./db";
+import { ensureSchema, getMappings, getSettings, getState, log, saveSettings, upsertMapping } from "./db";
 import { poll } from "./poll";
 import type { Env, Settings } from "./types";
 import { PAGE } from "./ui";
@@ -97,6 +97,12 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
     }
   }
 
+  if (path === "/api/reset-baselines" && method === "POST") {
+    await env.DB.prepare("DELETE FROM state WHERE key LIKE 'isp:%'").run();
+    await log(env, "info", "WAN baselines reset, each site's current ISP will be recorded as normal on the next poll");
+    return json({ ok: true });
+  }
+
   if (path === "/api/log") {
     const { results: logs } = await env.DB.prepare("SELECT * FROM log ORDER BY id DESC LIMIT 100").all();
     const { results: alerts } = await env.DB.prepare("SELECT * FROM alerts ORDER BY opened_at DESC LIMIT 50").all();
@@ -106,11 +112,37 @@ async function api(req: Request, env: Env, path: string): Promise<Response> {
   return json({ error: "Not found" }, 404);
 }
 
+const REQUIRED = ["UNIFI_API_KEY", "HALO_URL", "HALO_CLIENT_ID", "HALO_CLIENT_SECRET", "ADMIN_TOKEN"] as const;
+
+/** Names of required settings the Worker can't see. Never returns values. */
+function missing(env: Env): string[] {
+  const e = env as unknown as Record<string, unknown>;
+  return REQUIRED.filter((k) => typeof e[k] !== "string" || !(e[k] as string).trim());
+}
+
+function bindingError(env: Env): Response | null {
+  const m = missing(env);
+  if (!m.length && env.DB) return null;
+  const visible = Object.keys(env).sort();
+  return json({
+    error: `Not configured. Missing: ${[...m, ...(env.DB ? [] : ["DB (D1 binding)"])].join(", ")}`,
+    hint: "Add these under Settings > Variables and Secrets as type Secret. Names must match exactly.",
+    visibleBindings: visible,
+  }, 503);
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    if (url.pathname === "/health") {
+      const m = missing(env);
+      return new Response(m.length ? `not configured: missing ${m.join(", ")}` : "ok", { status: m.length ? 503 : 200 });
+    }
     if (url.pathname.startsWith("/api/")) {
+      const err = bindingError(env);
+      if (err) return err;
       try {
+        await ensureSchema(env);
         return await api(req, env, url.pathname);
       } catch (e: any) {
         return json({ error: e.message }, 500);
@@ -122,8 +154,14 @@ export default {
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (missing(env).length || !env.DB) {
+      console.error("Skipping poll, not configured:", missing(env).join(", "));
+      return;
+    }
     ctx.waitUntil(
-      poll(env).catch((e) => log(env, "error", "Scheduled poll failed", e.message)),
+      ensureSchema(env)
+        .then(() => poll(env))
+        .catch((e) => log(env, "error", "Scheduled poll failed", e.message).catch(() => {})),
     );
   },
 };

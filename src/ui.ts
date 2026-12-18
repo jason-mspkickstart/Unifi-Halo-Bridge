@@ -60,7 +60,7 @@ export const PAGE = /* html */ `<!doctype html>
       <h2>Connections</h2>
       <p class="help">Credentials are stored as Cloudflare secrets, not in this screen. Use these buttons to check both sides can be reached.</p>
       <div id="testResult"></div>
-      <div class="row"><button class="btn" onclick="testConn()">Test connections</button><button class="btn ghost" onclick="runNow()">Run a poll now</button></div>
+      <div class="row"><button class="btn" onclick="testConn()">Test connections</button><button class="btn ghost" onclick="runNow()">Run a poll now</button><button class="btn ghost" onclick="resetBaselines()">Reset WAN baselines</button></div>
     </div>
   </section>
 
@@ -271,6 +271,10 @@ function testConn() {
       return "<p><strong>" + (k === "unifi" ? "UniFi Site Manager" : "HaloPSA") + '</strong> <span class="pill ' + (ok ? "ok" : "bad") + '">' + esc(r[k]) + "</span></p>";
     }).join("");
   });
+}
+function resetBaselines() {
+  if (!confirm("Treat each site's current ISP as its normal one from the next poll?")) return;
+  api("/api/reset-baselines", {}).then(function () { toast("WAN baselines reset"); }).catch(function (e) { toast(e.message); });
 }
 function runNow() {
   toast("Polling...");
