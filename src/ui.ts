@@ -50,9 +50,20 @@ export const PAGE = /* html */ `<!doctype html>
   <section id="connections" class="on">
     <div class="card">
       <h2>Connections</h2>
-      <p class="help">Credentials are stored as Cloudflare secrets, not in this screen. Use these buttons to check both sides can be reached.</p>
+      <p class="help">Credentials are stored as Cloudflare secrets, not in this screen. Test that both UniFi and Halo can be reached with them.</p>
       <div id="testResult"></div>
-      <div class="row"><button class="btn" onclick="testConn()">Test connections</button><button class="btn ghost" onclick="runNow()">Run a poll now</button><button class="btn ghost" onclick="resetBaselines()">Reset WAN baselines</button></div>
+      <div class="row"><button class="btn" onclick="testConn()">Test connections</button></div>
+    </div>
+    <div class="card">
+      <h2>Check for alerts now</h2>
+      <p class="help">The bridge checks UniFi every 10 minutes on its own. Use this to check straight away, for example after changing mappings or settings. It raises new tickets and resolves cleared ones exactly as a scheduled check would.</p>
+      <div class="row" style="margin-top:0"><button class="btn" onclick="runNow()">Check now</button></div>
+    </div>
+    <div class="card">
+      <h2>WAN baselines</h2>
+      <p class="help">To spot a failover, the bridge remembers which ISP each site was on the first time it saw it, and treats that as normal. If a site was on its backup line at that moment, it will think the main line is the failover and raise a false ticket.</p>
+      <p class="help">Resetting makes the bridge record whatever each site is using on the next check as its new normal. Use it if a failover ticket fires when nothing is wrong, or after a site permanently changes ISP. <strong>Only reset while every site is on its main line</strong>, as it applies to all sites.</p>
+      <div class="row" style="margin-top:0"><button class="btn ghost" onclick="resetBaselines()">Reset WAN baselines</button></div>
     </div>
   </section>
 
@@ -257,12 +268,12 @@ function testConn() {
   });
 }
 function resetBaselines() {
-  if (!confirm("Treat each site's current ISP as its normal one from the next poll?")) return;
+  if (!confirm("Record each site's current ISP as its normal one on the next check? Only do this while every site is on its main line.")) return;
   api("/api/reset-baselines", {}).then(function () { toast("WAN baselines reset"); }).catch(function (e) { toast(e.message); });
 }
 function runNow() {
-  toast("Polling...");
-  api("/api/run", {}).then(function (r) { toast("Done: " + r.opened + " opened, " + r.resolved + " resolved"); loadActivity(); loadMappings(); }).catch(function (e) { toast(e.message); });
+  toast("Checking...");
+  api("/api/run", {}).then(function (r) { toast("Check done: " + r.opened + " ticket(s) raised, " + r.resolved + " resolved"); loadActivity(); loadMappings(); }).catch(function (e) { toast(e.message); });
 }
 
 document.querySelectorAll("nav button").forEach(function (b) {

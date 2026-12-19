@@ -148,7 +148,7 @@ is hard-coded, and **polling stays paused until the essentials are chosen**.
 
 | Tab | What you set |
 | --- | --- |
-| **Connections** | Test both APIs, run a poll on demand, and reset WAN baselines |
+| **Connections** | Test both APIs, check for alerts straight away, and reset WAN baselines |
 | **Ticketing and assets** | Ticket type, recovery status, asset type, the asset field holding the serial number, an optional model field, and where unmapped consoles go |
 | **Site mapping** | Each UniFi console against a Halo client and site. **Suggest matches** fuzzy-matches console names to client names |
 | **Alert rules** | Each alert on or off, its ticket priority, and thresholds |
@@ -162,7 +162,7 @@ A typical first run:
 2. **Ticketing and assets** → pick an `Alert` ticket type, a `Router` asset type, and its
    serial number field
 3. **Site mapping** → **Suggest matches**, check them, save
-4. **Connections** → **Run a poll now**, then check **Activity**
+4. **Connections** → **Check now**, then look at **Activity**
 
 On the next poll each mapped console is matched to a Halo asset by serial number, and
 created if there isn't one. Alerts are linked to that asset. Change a console's mapping
