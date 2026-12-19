@@ -165,7 +165,8 @@ A typical first run:
 4. **Connections** → **Run a poll now**, then check **Activity**
 
 On the next poll each mapped console is matched to a Halo asset by serial number, and
-created if there isn't one. Alerts are linked to that asset.
+created if there isn't one. Alerts are linked to that asset. Change a console's mapping
+later and its asset moves to the new client and site on the next poll.
 
 ---
 
@@ -185,6 +186,11 @@ one ticket.
 
 **Recovery closes the loop.** When an alert clears, the ticket gets a private note and,
 if you've left auto-resolve on, moves to your chosen status.
+
+**Closed or deleted too early? It comes back.** If a ticket is closed or deleted in Halo
+while the problem is still live, the next poll raises a fresh one against the current
+mapping. Mapped a console wrong? Fix the mapping, delete the ticket, and it reappears in
+the right place.
 
 **No ticket storms.** If a console is offline, alerts for the devices behind it are held
 back. The console ticket covers it.

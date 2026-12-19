@@ -1,4 +1,4 @@
-import { addNote, createTicket, findOrCreateAsset, haloGet } from "./halo";
+import { addNote, createTicket, findOrCreateAsset, haloGet, HALO_CLOSED_STATUS, ticketState } from "./halo";
 import { getAllState, getMappings, getSettings, log, openAlerts, pruneLog, setStateStmt, upsertMapping, type Mapping } from "./db";
 import { evaluate } from "./rules";
 import type { ConsoleInfo, Env, Settings } from "./types";
@@ -32,7 +32,7 @@ async function syncAssets(env: Env, s: Settings, consoles: ConsoleInfo[], maps: 
           siteId: m.site_id,
           create: s.autoCreateAssets,
         });
-        if (m.asset_id) await log(env, "info", `Linked ${c.name} to Halo asset ${m.asset_id}`);
+        if (m.asset_id) await log(env, "info", `Linked ${c.name} to Halo asset ${m.asset_id} (client ${m.client_id}, site ${m.site_id})`);
       } catch (e: any) {
         await log(env, "error", `Asset sync failed for ${c.name}`, e.message);
       }
@@ -55,6 +55,23 @@ export async function poll(env: Env): Promise<{ opened: number; resolved: number
   const prev = await getAllState(env);
   const { active, state } = evaluate(snap, prev, s);
   const open = await openAlerts(env);
+
+  // Tickets closed or deleted in Halo while the problem is still live get replaced:
+  // forget the alert here and it is raised again below, against the current mapping.
+  const closedStatuses = new Set([HALO_CLOSED_STATUS, ...(s.resolvedStatusId ? [s.resolvedStatusId] : [])]);
+  for (const [key, row] of open) {
+    if (!row.ticket_id) continue;
+    try {
+      const st = await ticketState(env, row.ticket_id, closedStatuses);
+      if (st === "open") continue;
+      await env.DB.prepare("DELETE FROM alerts WHERE alert_key = ?").bind(key).run();
+      open.delete(key);
+      await log(env, "info", `Ticket ${row.ticket_id} was ${st === "gone" ? "deleted" : "closed"} in Halo: ${row.title}`);
+    } catch (e: any) {
+      await log(env, "warn", `Could not check ticket ${row.ticket_id}`, e.message);
+    }
+  }
+
   let opened = 0;
   let resolved = 0;
 

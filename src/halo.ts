@@ -39,6 +39,21 @@ async function call(env: Env, method: string, path: string, body?: unknown): Pro
 
 export const haloGet = (env: Env, path: string) => call(env, "GET", path);
 
+/** Halo's built-in Closed status. The API doesn't flag which statuses count as closed. */
+export const HALO_CLOSED_STATUS = 9;
+
+/** Whether a ticket still exists and is open, so a closed or deleted one can be replaced. */
+export async function ticketState(env: Env, id: number, closedStatuses: Set<number>): Promise<"open" | "closed" | "gone"> {
+  try {
+    const t = await call(env, "GET", `/Tickets/${id}`);
+    if (!t || t.deleted) return "gone";
+    return closedStatuses.has(Number(t.status_id)) ? "closed" : "open";
+  } catch (e: any) {
+    if (/returned 404/.test(String(e.message))) return "gone";
+    throw e;
+  }
+}
+
 export async function createTicket(
   env: Env,
   t: { summary: string; details: string; tickettype_id: number; client_id: number; site_id?: number | null; asset_id?: number | null; priority_id?: number | null },
@@ -75,7 +90,13 @@ export async function findOrCreateAsset(
     (x.fields ?? []).some((f: any) => f.id === a.serialFieldId && String(f.value).toUpperCase() === a.serial.toUpperCase()) ||
     String(x.inventory_number ?? "").toUpperCase() === a.serial.toUpperCase(),
   );
-  if (match) return match.id;
+  if (match) {
+    // Mapping changed since the asset was made: move it to the mapped client and site
+    if (match.client_id !== a.clientId || match.site_id !== a.siteId) {
+      await call(env, "POST", "/Asset", [{ id: match.id, client_id: a.clientId, site_id: a.siteId }]);
+    }
+    return match.id;
+  }
   if (!a.create) return null;
   const res = await call(env, "POST", "/Asset", [{
     inventory_number: a.name,
